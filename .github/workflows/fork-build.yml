@@ -1,0 +1,51 @@
+name: Build fork binary
+
+on:
+   workflow_run:
+      workflows: ["Sync upstream"]
+      types: [completed]
+   workflow_dispatch:
+
+permissions:
+   contents: read
+
+concurrency:
+   group: fork-build
+   cancel-in-progress: true
+
+jobs:
+   darwin-arm64:
+      if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+      runs-on: macos-15
+      steps:
+         - uses: actions/checkout@v4
+           with:
+              ref: main
+
+         - uses: oven-sh/setup-bun@v2
+           with:
+              bun-version: latest
+
+         - uses: Swatinem/rust-cache@v2
+
+         - name: Install native build tools
+           run: brew install cmake ninja
+
+         - run: bun install --frozen-lockfile
+
+         - name: Test the fork patch
+           run: |
+              bun test \
+                packages/coding-agent/test/hindsight-bank.test.ts \
+                packages/coding-agent/test/hindsight-mental-models.test.ts \
+                packages/coding-agent/test/hindsight/config.test.ts
+
+         - run: bun run build:native
+
+         - run: bun --cwd=packages/coding-agent run build
+
+         - uses: actions/upload-artifact@v4
+           with:
+              name: omp-darwin-arm64
+              path: packages/coding-agent/dist/omp
+              if-no-files-found: error
