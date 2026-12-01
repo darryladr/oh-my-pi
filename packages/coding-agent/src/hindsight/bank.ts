@@ -80,7 +80,13 @@ function baseBankId(config: HindsightConfig): string {
  * exposed as a sync API to callers like `backend.ts` and must stay sync.
  * Native repository discovery never launches a subprocess.
  */
-function projectLabel(directory: string): string {
+function projectLabel(directory: string, configured?: string | null): string {
+	const explicit = configured
+		?.trim()
+		.replace(/^project:/i, "")
+		.replace(/^\/+|\/+$/g, "")
+		.toLowerCase();
+	if (explicit) return explicit;
 	if (!directory) return UNKNOWN_PROJECT;
 	const primary = vcs.repo(directory)?.primaryRoot() ?? null;
 	return path.basename(primary ?? directory).toLowerCase() || UNKNOWN_PROJECT;
@@ -94,13 +100,17 @@ function projectLabel(directory: string): string {
  */
 export function computeBankScope(config: HindsightConfig, directory: string): BankScope {
 	const base = baseBankId(config);
+	const label = projectLabel(directory, config.projectKey);
 	switch (config.scoping) {
 		case "global":
 			return { bankId: base };
-		case "per-project":
-			return { bankId: `${base}-${projectLabel(directory)}` };
+		case "per-project": {
+			// Bank ids are single URL path segments, so an explicit key with slashes is flattened there.
+			const segment = label.replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || UNKNOWN_PROJECT;
+			return { bankId: `${base}-${segment}` };
+		}
 		case "per-project-tagged": {
-			const tag = `${PROJECT_TAG_PREFIX}${projectLabel(directory)}`;
+			const tag = `${PROJECT_TAG_PREFIX}${label}`;
 			return {
 				bankId: base,
 				retainTags: [tag],

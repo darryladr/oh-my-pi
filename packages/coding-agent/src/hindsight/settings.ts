@@ -58,6 +58,21 @@ export const cfgHindsightBankId = register({
 
 export const cfgHindsightBankIdPrefix = register({ id: "hindsight.bankIdPrefix", type: "string", default: undefined });
 
+export const cfgHindsightProjectKey = register({
+	id: "hindsight.projectKey",
+	env: "HINDSIGHT_PROJECT_KEY",
+	type: "string",
+	default: undefined,
+	ui: {
+		tab: "memory",
+		group: "Hindsight",
+		label: "Hindsight Project Key",
+		description:
+			"Explicit project scope key, e.g. org/repo/app; overrides the repository root basename for the project tag and mental-model ids",
+		condition: "hindsightActive",
+	},
+});
+
 export const cfgHindsightScoping = register({
 	id: "hindsight.scoping",
 	env: "HINDSIGHT_SCOPING",

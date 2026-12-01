@@ -9,6 +9,7 @@ const TOUCHED = [
 	"HINDSIGHT_RECALL_MAX_TOKENS",
 	"HINDSIGHT_RETAIN_EVERY_N_TURNS",
 	"HINDSIGHT_REQUEST_TIMEOUT_MS",
+	"HINDSIGHT_PROJECT_KEY",
 ] as const;
 const saved = new Map(TOUCHED.map(name => [name, Bun.env[name]]));
 
@@ -38,6 +39,12 @@ describe("loadHindsightConfig HINDSIGHT_* env parsing", () => {
 			{ HINDSIGHT_REQUEST_TIMEOUT_MS: "", HINDSIGHT_RECALL_MAX_TOKENS: "lots" },
 			{ "hindsight.requestTimeoutMs": 7000, "hindsight.recallMaxTokens": 2048 },
 			{ requestTimeoutMs: 7000, recallMaxTokens: 2048 },
+		],
+		[
+			"reads the project key from its environment variable",
+			{ HINDSIGHT_PROJECT_KEY: "ogloba/gc-egiftcard/web" },
+			{},
+			{ projectKey: "ogloba/gc-egiftcard/web" },
 		],
 		[
 			"treats any non-empty non-truthy boolean as false",

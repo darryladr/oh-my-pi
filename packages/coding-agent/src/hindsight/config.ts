@@ -20,6 +20,7 @@ import {
 	cfgHindsightMentalModelMaxRenderChars,
 	cfgHindsightMentalModelMaxTokens,
 	cfgHindsightMentalModelsEnabled,
+	cfgHindsightProjectKey,
 	cfgHindsightRecallBudget,
 	cfgHindsightRecallContextTurns,
 	cfgHindsightRecallMaxQueryChars,
@@ -45,6 +46,8 @@ export interface HindsightConfig {
 
 	bankId: string | null;
 	bankIdPrefix: string;
+	/** Explicit project scope key; overrides the repository root basename used for project tags. */
+	projectKey: string | null;
 	scoping: HindsightScoping;
 	/** Whether `retain`/`learn` may store `scope: "global"` items untagged; opt-in through `hindsight.globalScope`. */
 	globalScope: boolean;
@@ -99,6 +102,7 @@ export function loadHindsightConfig(settings: Settings): HindsightConfig {
 
 		bankId: cfgHindsightBankId.get(settings) ?? null,
 		bankIdPrefix: cfgHindsightBankIdPrefix.get(settings) ?? "",
+		projectKey: cfgHindsightProjectKey.get(settings) ?? null,
 		scoping: cfgHindsightScoping.get(settings),
 		globalScope: cfgHindsightGlobalScope.get(settings),
 		bankMission: cfgHindsightBankMission.get(settings) ?? "",

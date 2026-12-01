@@ -53,6 +53,20 @@ describe("resolveSeedsForScope", () => {
 				tags: [tag],
 			});
 	});
+
+	it("keeps same-named projects apart with explicit project keys", () => {
+		const ids = ["ogloba/gc-egiftcard/web", "ogloba/gc-webportal/web"].map(key => {
+			const tag = `project:${key}`;
+			return resolveSeedsForScope(
+				{ bankId: bank, retainTags: [tag], recallTags: [tag], recallTagsMatch: "any" },
+				"per-project-tagged",
+			).find(seed => seed.id.startsWith("project-conventions"))?.id;
+		});
+		expect(ids).toEqual([
+			"project-conventions-ogloba-gc-egiftcard-web",
+			"project-conventions-ogloba-gc-webportal-web",
+		]);
+	});
 });
 
 describe("resolveSeedsForScope maxTokens", () => {

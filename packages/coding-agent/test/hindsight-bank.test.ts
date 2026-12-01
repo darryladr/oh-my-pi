@@ -55,6 +55,28 @@ describe("computeBankScope", () => {
 		});
 	});
 
+	it("prefers an explicit project key and flattens it only for bank ids", () => {
+		const projectKey = "project:Ogloba/GC-eGiftcard/Web/";
+		expect(computeBankScope(config({ scoping: "per-project-tagged", projectKey }), "/work/elsewhere")).toEqual({
+			bankId: "omp",
+			retainTags: ["project:ogloba/gc-egiftcard/web"],
+			recallTags: ["project:ogloba/gc-egiftcard/web"],
+			recallTagsMatch: "any",
+		});
+		expect(computeBankScope(config({ scoping: "per-project", projectKey }), "/work/elsewhere")).toEqual({
+			bankId: "omp-ogloba-gc-egiftcard-web",
+		});
+	});
+
+	it("falls back to the repository basename for a blank project key", () => {
+		expect(
+			computeBankScope(config({ scoping: "per-project-tagged", projectKey: "  " }), "/work/General"),
+		).toMatchObject({
+			retainTags: ["project:general"],
+			recallTags: ["project:general"],
+		});
+	});
+
 	// #2232: linked worktrees must share the primary root's scope, including mixed-case names.
 	it("uses the primary root for linked worktrees and the bare repo for its worktrees", async () => {
 		using dir = TempDir.createSync("@hindsight-bank-worktree-");

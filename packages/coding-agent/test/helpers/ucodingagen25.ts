@@ -85,6 +85,7 @@ export const hindsightConfig = (overrides: Partial<HindsightConfig> = {}): Hinds
 	hindsightApiToken: null,
 	bankId: null,
 	bankIdPrefix: "",
+	projectKey: null,
 	scoping: "global",
 	globalScope: false,
 	bankMission: "",
