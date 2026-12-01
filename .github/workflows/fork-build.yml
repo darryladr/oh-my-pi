@@ -33,14 +33,14 @@ jobs:
 
          - run: bun install --frozen-lockfile
 
+         - run: bun run build:native
+
          - name: Test the fork patch
            run: |
               bun test \
                 packages/coding-agent/test/hindsight-bank.test.ts \
                 packages/coding-agent/test/hindsight-mental-models.test.ts \
                 packages/coding-agent/test/hindsight/config.test.ts
-
-         - run: bun run build:native
 
          - run: bun --cwd=packages/coding-agent run build
 
