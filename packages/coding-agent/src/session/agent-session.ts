@@ -326,6 +326,7 @@ import { SubagentSpawnSignal } from "../thread/subagent-spawn-signal";
 import type { WorkPoolYieldItem } from "../task/workpool-yield";
 import type { AgentDefinition } from "../task/types";
 import type { AgentOutputManager } from "../task/output-manager";
+import { spawnRootSessionId } from "../task/root-session";
 import type { ModelMention } from "./model-mention-syntax";
 import { ModelMentionRegistry, type ResolvedModelMention, referencedModelAgents } from "./model-mentions";
 import { parseCommandArgs } from "../utils/command-args";
@@ -520,7 +521,7 @@ import {
 	readMessageRichText,
 	toRestoredQueuedMessage,
 } from "./queued-messages";
-import { checkCodexBalance, readResetMarker, resetLockPath, withResetFence } from "./reset-fence";
+import { checkCodexBalance, logResetSpend, readResetMarker, resetLockPath, withResetFence } from "./reset-fence";
 import type { ServingModel } from "./retry-fallback-chains";
 import {
 	type AdvisorCatchupOptions,
@@ -1412,6 +1413,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#ircAwaitingAssignment = false;
 	/** The observation whose monitor is attached; at most one at a time. */
 	#openTurnObservation: TurnObservation | undefined;
+	/** Active {@link ownContinuations} holds: an executor monitor is driving this session's run. */
+	#continuationOwners = 0;
 	/** Observations whose finish has not returned yet, open or closing; see {@link waitForTurnObservations}. */
 	readonly #unsettledTurnObservations = new Set<Promise<void>>();
 	// Agent identity (registry id) used for IRC routing and job ownership.
@@ -2284,6 +2287,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * prompt race (AgentBusyError), so nothing is started.
 	 */
 	#startTurnObservation(records: AgentMessage[]): TurnObservation | undefined {
+		// A task executor monitor drives this session's run ({@link ownContinuations}) and already watches every turn
+		// in it, whatever starts the turn (a continuation, an idle delivery, a user prompt, an IRC wake): observed here
+		// too, its `yield` would also reach the parent as a second job (`<id>-2`).
+		if (this.#continuationOwners > 0) return undefined;
 		const open = this.#openTurnObservation;
 		if (open) {
 			if (!open.turnEnded) return undefined;
@@ -3853,6 +3860,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	getAgentId(): string | undefined {
 		return this.#agentId;
+	}
+
+	/** Main session whose tree work spawned by this session joins. */
+	getSpawnRootSessionId(): string | undefined {
+		return this.#evalToolSession ? spawnRootSessionId(this.#evalToolSession) : this.sessionId;
 	}
 
 	/** Dequeue the next HARD forced tool choice for the upcoming LLM call, dropping
@@ -15270,6 +15282,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	/**
+	 * Has every turn of this session (continuations, idle deliveries, user prompts, IRC wakes) belong to the task
+	 * executor monitor driving its run, until the returned release: the IRC wake observer opens no observation of
+	 * its own for them. The executor takes it only while that monitor is attached. Returns the release.
+	 */
+	ownContinuations(): () => void {
+		this.#continuationOwners++;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.#continuationOwners--;
+		};
+	}
+
+	/**
 	 * Observe changes of {@link ircWakesPending} and {@link hasPendingWake} that no session
 	 * event carries: an IRC wake hold taken or released, an idle compaction's waiting wakes
 	 * settling, an owned job settling, a child agent's status or any block changing. A
@@ -17120,11 +17147,25 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * credential. Never throws for business outcomes — inspect `code`.
 	 */
 	async redeemResetCredit(target: ResetCreditTarget, signal?: AbortSignal): Promise<ResetCreditRedeemOutcome> {
-		return this.#modelRegistry.authStorage.resets.redeem({
+		let outcome: ResetCreditRedeemOutcome;
+		try {
+			outcome = await this.#modelRegistry.authStorage.resets.redeem({
+				target,
+				baseUrlResolver: provider => this.#modelRegistry.getProviderBaseUrl?.(provider),
+				signal,
+			});
+		} catch (error) {
+			logResetSpend({ trigger: "manual", target, code: "error", error: String(error) });
+			throw error;
+		}
+		logResetSpend({
+			trigger: "manual",
 			target,
-			baseUrlResolver: provider => this.#modelRegistry.getProviderBaseUrl?.(provider),
-			signal,
+			code: outcome.code,
+			creditId: outcome.creditId,
+			cleared: outcome.cleared,
 		});
+		return outcome;
 	}
 
 	/**
@@ -17228,16 +17269,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	/** Spend what each governing window allows outright, then ask about the unset ones. */
 	async #redeemConsentedResets(
 		provider: "openai-codex" | "anthropic",
+		trigger: CodexResetTrigger,
 		actions: (CodexResetAction | ClaudeResetAction)[],
 		coordinator: CodexAutoRedeemCoordinator,
 	): Promise<{ restoredCredentialIds: number[]; poolLimited: boolean }> {
 		const modes = resetWindowModes(provider, this.settings);
 		const approved = actions.filter(action => resetWindowMode(modes, action.window) === "yes");
-		const spent = await this.#executeResetActions(provider, approved, coordinator);
+		const spent = await this.#executeResetActions(provider, trigger, approved, coordinator);
 		const unset = actions.filter(action => resetWindowMode(modes, action.window) === "unset");
 		const confirmed = await this.#confirmAutoRedeem(provider, unset, coordinator);
 		if (confirmed.length === 0) return spent;
-		const consented = await this.#executeResetActions(provider, confirmed, coordinator);
+		const consented = await this.#executeResetActions(provider, trigger, confirmed, coordinator);
 		return {
 			restoredCredentialIds: [...spent.restoredCredentialIds, ...consented.restoredCredentialIds],
 			poolLimited: spent.poolLimited || consented.poolLimited,
@@ -17353,6 +17395,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	async #executeResetActions(
 		provider: "openai-codex" | "anthropic",
+		trigger: CodexResetTrigger,
 		actions: readonly (CodexResetAction | ClaudeResetAction)[],
 		coordinator: CodexAutoRedeemCoordinator,
 	): Promise<{ restoredCredentialIds: number[]; poolLimited: boolean }> {
@@ -17372,9 +17415,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			const previousAttemptAt = coordinator.lastAttemptAtByAccount.get(action.accountKey);
 			coordinator.attemptedKeys.add(action.attemptKey);
 			coordinator.lastAttemptAtByAccount.set(action.accountKey, Date.now());
+			const attempt = { trigger, target: action.target, reason: action.reason, window: action.window };
 			let outcome: ResetCreditRedeemOutcome | undefined;
 			let sharedReset = false;
 			let leftPool = false;
+			let fencedBy: string | undefined;
 			try {
 				const redeemOptions = {
 					target: action.target,
@@ -17393,6 +17438,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					outcome = await withResetFence<ResetCreditRedeemOutcome | undefined>(
 						resetLockPath(lockKey, coordinator.resetLockPath),
 						async marker => {
+							fencedBy = marker.state;
 							sharedReset = this.#adoptResetMarker(lockKey, marker);
 							if (sharedReset) await authStorage.credentials.revalidate();
 							return undefined;
@@ -17427,9 +17473,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					account: action.accountKey,
 					error: String(error),
 				});
+				logResetSpend({ ...attempt, code: "error", error: String(error) });
 				continue;
 			}
 			if (!outcome) {
+				logResetSpend({
+					...attempt,
+					code: leftPool ? "left_pool" : fencedBy !== undefined ? "fenced" : "balance_spent",
+					marker: fencedBy,
+				});
 				if (sharedReset) restored.push(action.target.credentialId);
 				if (leftPool) {
 					// Never attempted: the episode and cooldown stay free if the pool allows it again.
@@ -17443,6 +17495,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				}
 				continue;
 			}
+			logResetSpend({ ...attempt, code: outcome.code, creditId: outcome.creditId, cleared: outcome.cleared });
 			if (!isTerminalRedeemOutcome(outcome.code)) {
 				coordinator.attemptedKeys.delete(action.attemptKey);
 				coordinator.deferredUntilByKey.set(action.attemptKey, Date.now() + REDEEM_RETRY_DEFER_MS);
@@ -17564,7 +17617,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				}
 				return { restored: false, retryAfterMs, poolLimited };
 			}
-			const executed = await this.#redeemConsentedResets(provider, plan.actions, coordinator);
+			const executed = await this.#redeemConsentedResets(provider, "blocked", plan.actions, coordinator);
 			return {
 				restored: executed.restoredCredentialIds.length > 0,
 				restoredCredentialIds: executed.restoredCredentialIds,
@@ -17609,7 +17662,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					const effectiveReports = overlayLiveResetCredits(reports, statuses);
 					const identity = this.#modelRegistry.authStorage.oauth.identity("openai-codex", this.sessionId);
 					const plan = this.#planCodexResets("sweep", effectiveReports, identity, coordinator);
-					await this.#redeemConsentedResets("openai-codex", plan.actions, coordinator);
+					await this.#redeemConsentedResets("openai-codex", "sweep", plan.actions, coordinator);
 				} catch (error) {
 					logger.warn("codex-auto-reset: salvage listing failed", { error: String(error) });
 				}
@@ -17633,7 +17686,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 								)
 							: candidates;
 					if (plan.actions.length > 0) {
-						await this.#redeemConsentedResets("anthropic", plan.actions, coordinator);
+						await this.#redeemConsentedResets("anthropic", "sweep", plan.actions, coordinator);
 					}
 				} catch (error) {
 					logger.warn("claude-auto-reset: salvage listing failed", { error: String(error) });
